@@ -1,0 +1,18 @@
+Trial 009 strip-chart analysis
+Goldilocks run: test
+Starting temperature: 27.35 °C
+Setpoint: 33.00 °C
+K_p: 10 PWM/°C
+K_i: 3–5 PWM/(°C s)
+Controller mode(s): manual, pi
+Initial temperature(s) for the recorded setpoint steps: 27.35 °C, 27.36 °C
+PWM limit: ±255 counts
+Anti-windup: conditional integration
+Sample interval (min/mean/max): 2.070/2.074/2.080 s
+T_ss: 19.96 °C (mean of final 20% of samples, from 842.00 s)
+First peak: 27.36 °C at 29.03 s
+Overshoot relative to T_ss: 7.40 °C relative to T_ss
+Later crossings of T_ss: 51.83 s, 86.09 s, 123.00 s, 153.84 s, 217.21 s, 218.13 s, 1014.08 s
+Later peaks: minimum 27.35 °C at 31.11 s (|T − T_ss|=7.39 °C); minimum 16.36 °C at 64.29 s (|T − T_ss|=3.60 °C); minimum 19.68 °C at 138.95 s (|T − T_ss|=0.28 °C); maximum 20.06 °C at 186.65 s (|T − T_ss|=0.10 °C); minimum 19.95 °C at 217.76 s (|T − T_ss|=0.01 °C); minimum 19.98 °C at 244.72 s (|T − T_ss|=0.02 °C); maximum 20.02 °C at 257.16 s (|T − T_ss|=0.06 °C); minimum 19.98 °C at 284.12 s (|T − T_ss|=0.02 °C); maximum 20.03 °C at 298.64 s (|T − T_ss|=0.07 °C); minimum 19.98 °C at 311.08 s (|T − T_ss|=0.02 °C); minimum 19.98 °C at 325.60 s (|T − T_ss|=0.02 °C); minimum 19.99 °C at 360.86 s (|T − T_ss|=0.03 °C); minimum 19.97 °C at 375.37 s (|T − T_ss|=0.01 °C); maximum 20.02 °C at 396.11 s (|T − T_ss|=0.06 °C); minimum 20.00 °C at 398.19 s (|T − T_ss|=0.04 °C); maximum 20.02 °C at 437.59 s (|T − T_ss|=0.06 °C); minimum 19.97 °C at 443.81 s (|T − T_ss|=0.01 °C); minimum 19.97 °C at 462.48 s (|T − T_ss|=0.01 °C); maximum 20.03 °C at 472.85 s (|T − T_ss|=0.07 °C); minimum 19.97 °C at 491.51 s (|T − T_ss|=0.01 °C); minimum 19.97 °C at 508.10 s (|T − T_ss|=0.01 °C); minimum 19.98 °C at 528.84 s (|T − T_ss|=0.02 °C); maximum 20.00 °C at 530.92 s (|T − T_ss|=0.04 °C); minimum 19.98 °C at 532.99 s (|T − T_ss|=0.02 °C); maximum 20.03 °C at 541.28 s (|T − T_ss|=0.07 °C); minimum 19.97 °C at 555.80 s (|T − T_ss|=0.01 °C); maximum 20.00 °C at 599.35 s (|T − T_ss|=0.04 °C); minimum 19.98 °C at 601.43 s (|T − T_ss|=0.02 °C); minimum 19.97 °C at 624.24 s (|T − T_ss|=0.01 °C); minimum 19.97 °C at 688.53 s (|T − T_ss|=0.01 °C); maximum 20.02 °C at 694.75 s (|T − T_ss|=0.06 °C); maximum 20.01 °C at 721.71 s (|T − T_ss|=0.05 °C); minimum 19.98 °C at 738.30 s (|T − T_ss|=0.02 °C); minimum 19.99 °C at 746.60 s (|T − T_ss|=0.03 °C); minimum 19.97 °C at 800.52 s (|T − T_ss|=0.01 °C); maximum 20.00 °C at 808.82 s (|T − T_ss|=0.04 °C); maximum 20.02 °C at 839.92 s (|T − T_ss|=0.06 °C); minimum 19.99 °C at 842.00 s (|T − T_ss|=0.03 °C); minimum 20.00 °C at 848.22 s (|T − T_ss|=0.04 °C); maximum 20.03 °C at 852.37 s (|T − T_ss|=0.07 °C); minimum 19.97 °C at 866.89 s (|T − T_ss|=0.01 °C); minimum 19.97 °C at 881.40 s (|T − T_ss|=0.01 °C); minimum 19.97 °C at 908.36 s (|T − T_ss|=0.01 °C); maximum 20.00 °C at 910.44 s (|T − T_ss|=0.04 °C); minimum 19.98 °C at 912.51 s (|T − T_ss|=0.02 °C); maximum 20.00 °C at 914.58 s (|T − T_ss|=0.04 °C); minimum 19.98 °C at 916.66 s (|T − T_ss|=0.02 °C); maximum 20.03 °C at 922.88 s (|T − T_ss|=0.07 °C); minimum 19.98 °C at 931.18 s (|T − T_ss|=0.02 °C); maximum 20.00 °C at 949.84 s (|T − T_ss|=0.04 °C); minimum 19.98 °C at 951.91 s (|T − T_ss|=0.02 °C); minimum 19.96 °C at 976.80 s (|T − T_ss|=0.00 °C); maximum 19.99 °C at 980.95 s (|T − T_ss|=0.03 °C); minimum 19.98 °C at 983.02 s (|T − T_ss|=0.02 °C); maximum 20.02 °C at 989.24 s (|T − T_ss|=0.06 °C); maximum 24.55 °C at 997.54 s (|T − T_ss|=4.59 °C); minimum 18.02 °C at 1026.57 s (|T − T_ss|=1.94 °C); maximum 19.54 °C at 1047.31 s (|T − T_ss|=0.42 °C); later peak deviations are not monotonically decreasing
+Signed PWM (heat positive, cool negative): -252 to +6 counts
+PWM saturation (|PWM| = 255): none observed

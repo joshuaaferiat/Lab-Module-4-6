@@ -32,13 +32,15 @@ def expose_macos_qt_plugins():
 expose_macos_qt_plugins()
 
 import pyqtgraph as pg
+from pyqtgraph.exporters import ImageExporter
 
 
 SERIAL_PORT = "/dev/cu.usbmodem1101"
 BAUD_RATE = 9600
 WINDOW_SECONDS = 60.0
 PLOT_UPDATE_MS = 200
-CSV_PATH = Path(__file__).resolve().parents[1] / "data" / "module_05" / "tec_calibration.csv"
+CSV_PATH = Path(__file__).resolve().parents[3] / "data" / "module_05" / "tec_calibration.csv"
+STRIP_CHART_DIR = Path(__file__).resolve().parents[2] / "strip charts"
 KP_PWM_PER_C = 10.0
 
 HEAT_COLOR = "#c43b32"
@@ -81,6 +83,271 @@ def calculate_proportional_command(
     direction = "HEAT" if signed_pwm >= 0 else "COOL"
     pwm = min(255, round(abs(signed_pwm)))
     return pwm, direction
+
+
+def next_strip_chart_trial_number(output_dir: Path) -> int:
+    trial_numbers = []
+    for path in output_dir.iterdir() if output_dir.exists() else ():
+        folder_match = re.fullmatch(r"trial_(\d+)", path.name)
+        file_match = re.fullmatch(r"trial_(\d+)_.*", path.name)
+        match = folder_match or file_match
+        if match is not None:
+            trial_numbers.append(int(match.group(1)))
+    return max(trial_numbers, default=0) + 1
+
+
+def analyze_strip_chart(records):
+    if not records:
+        return None
+
+    temperatures = [item["temperature_C"] for item in records]
+    times = [item["time_s"] for item in records]
+    late_start = max(0, math.floor(len(records) * 0.8))
+    steady_temperature = sum(temperatures[late_start:]) / len(temperatures[late_start:])
+    start_temperature = temperatures[0]
+    setpoint = records[0]["setpoint_C"]
+    approach_direction = 1 if setpoint >= start_temperature else -1
+
+    extrema = []
+    for index in range(1, len(records) - 1):
+        previous = temperatures[index - 1]
+        current = temperatures[index]
+        following = temperatures[index + 1]
+        if current > previous and current > following:
+            extrema.append((index, "maximum"))
+        elif current < previous and current < following:
+            extrema.append((index, "minimum"))
+
+    peak_kind = "maximum" if approach_direction > 0 else "minimum"
+    first_peak = next(
+        (index for index, kind in extrema if kind == peak_kind),
+        None,
+    )
+    overshoot = (
+        approach_direction * (temperatures[first_peak] - steady_temperature)
+        if first_peak is not None
+        else None
+    )
+
+    crossings = []
+    if first_peak is not None:
+        for index in range(first_peak, len(records) - 1):
+            first_delta = temperatures[index] - steady_temperature
+            next_delta = temperatures[index + 1] - steady_temperature
+            if first_delta * next_delta < 0:
+                fraction = -first_delta / (next_delta - first_delta)
+                crossing_time = times[index] + fraction * (times[index + 1] - times[index])
+                crossings.append(crossing_time)
+
+    later_peaks = [
+        {
+            "time_s": times[index],
+            "temperature_C": temperatures[index],
+            "deviation_C": abs(temperatures[index] - steady_temperature),
+            "kind": kind,
+        }
+        for index, kind in extrema
+        if first_peak is not None and index > first_peak
+    ]
+    peak_deviations = [peak["deviation_C"] for peak in later_peaks]
+    peaks_decay = bool(peak_deviations) and all(
+        later <= earlier for earlier, later in zip(peak_deviations, peak_deviations[1:])
+    )
+
+    signed_pwm = [
+        item["pwm"] if item["heat_cool"] == 1 else -item["pwm"]
+        for item in records
+    ]
+    saturation_intervals = []
+    saturation_start = None
+    for index, item in enumerate(records):
+        saturated = item["pwm"] >= 255
+        if saturated and saturation_start is None:
+            saturation_start = index
+        if saturation_start is not None and (
+            not saturated or index == len(records) - 1
+        ):
+            saturation_end = index if saturated else index - 1
+            saturation_intervals.append(
+                {
+                    "start_time_s": times[saturation_start],
+                    "end_time_s": times[saturation_end],
+                    "duration_s": times[saturation_end] - times[saturation_start],
+                }
+            )
+            saturation_start = None
+
+    gains = [item["kp_pwm_per_C"] for item in records]
+    return {
+        "start_temperature_C": start_temperature,
+        "setpoint_C": setpoint,
+        "steady_temperature_C": steady_temperature,
+        "steady_window_start_s": times[late_start],
+        "first_peak": (
+            {
+                "time_s": times[first_peak],
+                "temperature_C": temperatures[first_peak],
+            }
+            if first_peak is not None
+            else None
+        ),
+        "overshoot_C": overshoot,
+        "later_crossings_s": crossings,
+        "later_peaks": later_peaks,
+        "later_peaks_decay": peaks_decay,
+        "signed_pwm_min": min(signed_pwm),
+        "signed_pwm_max": max(signed_pwm),
+        "saturation_intervals": saturation_intervals,
+        "kp_min": min(gains),
+        "kp_max": max(gains),
+    }
+
+
+def format_strip_chart_report(trial_number: int, analysis):
+    first_peak = analysis["first_peak"]
+    if first_peak is None:
+        peak_description = "No local peak detected."
+        overshoot_description = "Not available (no local peak detected)."
+    else:
+        peak_description = (
+            f"{first_peak['temperature_C']:.2f} °C at "
+            f"{first_peak['time_s']:.2f} s"
+        )
+        overshoot_description = f"{analysis['overshoot_C']:.2f} °C relative to T_ss"
+
+    if analysis["kp_min"] == analysis["kp_max"]:
+        gain_description = f"{analysis['kp_min']:g} PWM/°C"
+    else:
+        gain_description = (
+            f"{analysis['kp_min']:g}–{analysis['kp_max']:g} PWM/°C "
+            "(varied during run)"
+        )
+
+    crossings = (
+        ", ".join(f"{time_s:.2f} s" for time_s in analysis["later_crossings_s"])
+        or "none observed"
+    )
+    peaks = analysis["later_peaks"]
+    if peaks:
+        peak_description_later = "; ".join(
+            f"{peak['kind']} {peak['temperature_C']:.2f} °C at "
+            f"{peak['time_s']:.2f} s (|T − T_ss|={peak['deviation_C']:.2f} °C)"
+            for peak in peaks
+        )
+        if len(peaks) == 1:
+            decay_description = "only one later peak; decay trend cannot be determined"
+        elif analysis["later_peaks_decay"]:
+            decay_description = "later peak deviations are non-increasing"
+        else:
+            decay_description = "later peak deviations are not monotonically decreasing"
+        peaks_description = f"{peak_description_later}; {decay_description}"
+    else:
+        peaks_description = "No later local peaks detected."
+
+    intervals = analysis["saturation_intervals"]
+    saturation_description = (
+        "; ".join(
+            f"{interval['start_time_s']:.2f}–{interval['end_time_s']:.2f} s "
+            f"({interval['duration_s']:.2f} s)"
+            for interval in intervals
+        )
+        if intervals
+        else "none observed"
+    )
+
+    return "\n".join(
+        [
+            f"Trial {trial_number:03d} strip-chart analysis",
+            f"Starting temperature: {analysis['start_temperature_C']:.2f} °C",
+            f"Setpoint: {analysis['setpoint_C']:.2f} °C",
+            f"K_p: {gain_description}",
+            (
+                f"T_ss: {analysis['steady_temperature_C']:.2f} °C "
+                f"(mean of final 20% of samples, from "
+                f"{analysis['steady_window_start_s']:.2f} s)"
+            ),
+            f"First peak: {peak_description}",
+            f"Overshoot relative to T_ss: {overshoot_description}",
+            f"Later crossings of T_ss: {crossings}",
+            f"Later peaks: {peaks_description}",
+            (
+                "Signed PWM (heat positive, cool negative): "
+                f"{analysis['signed_pwm_min']:+d} to {analysis['signed_pwm_max']:+d} counts"
+            ),
+            f"PWM saturation (|PWM| = 255): {saturation_description}",
+        ]
+    )
+
+
+def create_strip_chart(records, trial_number: int, output_dir: Path):
+    if not records:
+        return None
+
+    analysis = analyze_strip_chart(records)
+    trial_dir = output_dir / f"trial_{trial_number:03d}"
+    trial_dir.mkdir(parents=True, exist_ok=False)
+    chart = pg.PlotWidget()
+    chart.setTitle(
+        f"Trial {trial_number:03d}: T_start={analysis['start_temperature_C']:.2f} °C, "
+        f"T_set={analysis['setpoint_C']:.2f} °C, "
+        f"T_ss={analysis['steady_temperature_C']:.2f} °C, "
+        f"K_p={analysis['kp_min']:g} PWM/°C"
+    )
+    chart.setLabel("left", "Temperature", units="°C")
+    chart.setLabel("bottom", "Time", units="s")
+    chart.showGrid(x=True, y=True, alpha=0.25)
+    chart.addLegend()
+
+    times = [item["time_s"] for item in records]
+    heating = [
+        item["temperature_C"] if item["heat_cool"] == 1 else math.nan
+        for item in records
+    ]
+    cooling = [
+        item["temperature_C"] if item["heat_cool"] == 0 else math.nan
+        for item in records
+    ]
+    chart.plot(times, heating, pen=pg.mkPen(HEAT_COLOR, width=2), name="Heating")
+    chart.plot(times, cooling, pen=pg.mkPen(COOL_COLOR, width=2), name="Cooling")
+    chart.resize(1200, 700)
+
+    chart_path = trial_dir / "strip_chart.png"
+    ImageExporter(chart.plotItem).export(str(chart_path))
+
+    data_path = trial_dir / "trace.csv"
+    with data_path.open("w", newline="") as data_file:
+        writer = csv.writer(data_file)
+        writer.writerow(
+            [
+                "time_s",
+                "temperature_C",
+                "setpoint_C",
+                "kp_pwm_per_C",
+                "pwm",
+                "heat_cool",
+                "signed_pwm_count",
+            ]
+        )
+        writer.writerows(
+            [
+                item["time_s"],
+                item["temperature_C"],
+                item["setpoint_C"],
+                item["kp_pwm_per_C"],
+                item["pwm"],
+                item["heat_cool"],
+                item["pwm"] if item["heat_cool"] == 1 else -item["pwm"],
+            ]
+            for item in records
+        )
+
+    report_path = trial_dir / "analysis.txt"
+    report_path.write_text(
+        format_strip_chart_report(trial_number, analysis) + "\n",
+        encoding="utf-8",
+    )
+    chart.close()
+    return chart_path
 
 
 class SerialWorker(QtCore.QThread):
@@ -140,6 +407,8 @@ class CalibrationWindow(QtWidgets.QMainWindow):
         self.setWindowTitle("Module 5 TEC Calibration")
         self.resize(1050, 760)
         self.records = deque(maxlen=6000)
+        self.run_records = []
+        self.strip_chart_trial_number = next_strip_chart_trial_number(STRIP_CHART_DIR)
         self.csv_file = None
         self.closing = False
         self.serial_ready = False
@@ -479,7 +748,10 @@ class CalibrationWindow(QtWidgets.QMainWindow):
             self.send_proportional_command(self.setpoint_value.value())
 
         if not self.data_collection_paused:
+            measurement["setpoint_C"] = self.setpoint_value.value()
+            measurement["kp_pwm_per_C"] = self.kp_value.value()
             self.records.append(measurement)
+            self.run_records.append(measurement.copy())
         direction = "HEAT" if measurement["heat_cool"] == 1 else "COOL"
         color = HEAT_COLOR if measurement["heat_cool"] == 1 else COOL_COLOR
         self.temperature_value.setText(f"Temperature: {measurement['temperature_C']:.2f} °C")
@@ -545,6 +817,11 @@ class CalibrationWindow(QtWidgets.QMainWindow):
         self.serial_worker.stop()
         if self.csv_file is not None:
             self.csv_file.close()
+        create_strip_chart(
+            self.run_records,
+            self.strip_chart_trial_number,
+            STRIP_CHART_DIR,
+        )
         super().closeEvent(event)
 
 

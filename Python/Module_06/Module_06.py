@@ -39,8 +39,8 @@ SERIAL_PORT = "/dev/cu.usbmodem1101"
 BAUD_RATE = 9600
 WINDOW_SECONDS = 60.0
 PLOT_UPDATE_MS = 200
-CSV_PATH = Path(__file__).resolve().parents[1] / "data" / "module_06" / "tec_calibration.csv"
-STRIP_CHART_DIR = Path(__file__).resolve().parent / "strip charts" / "module_06"
+CSV_PATH = Path(__file__).resolve().parents[3] / "data" / "module_06" / "tec_calibration.csv"
+STRIP_CHART_DIR = Path(__file__).resolve().parents[2] / "strip charts" / "module_06"
 KP_PWM_PER_C = 10.0
 MAX_PWM = 255
 

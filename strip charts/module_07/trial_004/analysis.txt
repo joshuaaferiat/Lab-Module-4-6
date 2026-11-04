@@ -1,0 +1,18 @@
+Trial 004 strip-chart analysis
+Goldilocks run: P low
+Starting temperature: 24.36 °C
+Setpoint: 33.00 °C
+K_p: 10 PWM/°C
+K_i: 0.01–0.01 PWM/(°C s)
+Controller mode(s): manual
+Initial temperature(s) for the recorded setpoint steps: 24.36 °C
+PWM limit: ±255 counts
+Anti-windup: conditional integration
+Sample interval (min/mean/max): 2.070/2.074/2.080 s
+T_ss: 24.51 °C (mean of final 20% of samples, from 230.20 s)
+First peak: 24.36 °C at 8.30 s
+Overshoot relative to T_ss: -0.15 °C relative to T_ss
+Later crossings of T_ss: 256.86 s
+Later peaks: minimum 24.34 °C at 10.37 s (|T − T_ss|=0.17 °C); maximum 24.36 °C at 12.44 s (|T − T_ss|=0.15 °C); minimum 24.35 °C at 14.52 s (|T − T_ss|=0.16 °C); maximum 24.36 °C at 16.59 s (|T − T_ss|=0.15 °C); minimum 24.34 °C at 18.67 s (|T − T_ss|=0.17 °C); minimum 24.34 °C at 24.89 s (|T − T_ss|=0.17 °C); maximum 24.36 °C at 29.03 s (|T − T_ss|=0.15 °C); minimum 24.35 °C at 31.11 s (|T − T_ss|=0.16 °C); maximum 24.39 °C at 49.77 s (|T − T_ss|=0.12 °C); maximum 24.43 °C at 89.18 s (|T − T_ss|=0.08 °C); minimum 24.42 °C at 91.25 s (|T − T_ss|=0.09 °C); maximum 24.48 °C at 138.95 s (|T − T_ss|=0.03 °C); maximum 24.49 °C at 170.06 s (|T − T_ss|=0.02 °C); maximum 24.50 °C at 215.69 s (|T − T_ss|=0.01 °C); later peak deviations are not monotonically decreasing
+Signed PWM (heat positive, cool negative): +0 to +0 counts
+PWM saturation (|PWM| = 255): none observed

@@ -33,7 +33,7 @@ PORT = "/dev/tty.usbmodem1101"
 BAUD = 9600
 WINDOW_SECONDS = 60.0
 PLOT_INTERVAL_MS = 100
-OUTPUT_FILE = Path(__file__).resolve().parents[2] / "data" / "module_03" / "tec_control_data.csv"
+OUTPUT_FILE = Path(__file__).resolve().parents[4] / "data" / "module_03" / "tec_control_data.csv"
 
 MEASUREMENT_PATTERN = re.compile(
     r"Temperature \(C\):\s*([-+]?(?:\d*\.?\d+|nan))\s*,\s*Time \(s\):\s*([-+]?\d*\.?\d+)\s*,\s*PWM:\s*(\d+),[^\r\n]*?Heat/Cool:\s*([01])",

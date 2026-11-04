@@ -1,0 +1,18 @@
+Trial 008 strip-chart analysis
+Goldilocks run: P low
+Starting temperature: 24.62 °C
+Setpoint: 33.00 °C
+K_p: 10 PWM/°C
+K_i: 5–5 PWM/(°C s)
+Controller mode(s): manual
+Initial temperature(s) for the recorded setpoint steps: 24.62 °C, 24.62 °C
+PWM limit: ±255 counts
+Anti-windup: conditional integration
+Sample interval (min/mean/max): 2.070/2.074/2.080 s
+T_ss: 24.63 °C (mean of final 20% of samples, from 26.96 s)
+First peak: 24.63 °C at 12.44 s
+Overshoot relative to T_ss: 0.00 °C relative to T_ss
+Later crossings of T_ss: none observed
+Later peaks: minimum 24.62 °C at 14.52 s (|T − T_ss|=0.01 °C); only one later peak; decay trend cannot be determined
+Signed PWM (heat positive, cool negative): +0 to +0 counts
+PWM saturation (|PWM| = 255): none observed
