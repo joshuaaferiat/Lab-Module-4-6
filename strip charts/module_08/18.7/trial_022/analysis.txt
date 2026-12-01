@@ -1,0 +1,19 @@
+Trial 022 strip-chart analysis
+Run label: Unlabeled
+S18 evidence selection: S18.7: Repeat with P and PI control
+Starting temperature: 46.50 °C
+Setpoint: 33.00 °C
+K_p: 9–10 PWM/°C (varied during run)
+K_i: 0–5 PWM/(°C s)
+Controller mode(s): manual, pi
+Initial temperature(s) for the recorded setpoint steps: 46.50 °C, 45.26 °C, 32.96 °C
+PWM limit: ±255 counts
+Anti-windup: conditional integration after cooling compensation
+Sample interval (min/mean/max): 2.000/2.006/2.009 s
+T_ss: 41.21 °C (mean of final 20% of samples, from 176.58 s)
+First peak: 31.08 °C at 28.21 s
+Overshoot relative to T_ss: 10.13 °C relative to T_ss
+Later crossings of T_ss: 47.22 s, 94.64 s, 145.73 s, 195.47 s
+Later peaks: maximum 32.96 °C at 36.22 s (|T − T_ss|=8.25 °C); minimum 32.93 °C at 38.22 s (|T − T_ss|=8.28 °C); maximum 58.81 °C at 72.29 s (|T − T_ss|=17.60 °C); minimum 26.02 °C at 122.45 s (|T − T_ss|=15.19 °C); maximum 59.24 °C at 172.57 s (|T − T_ss|=18.03 °C); later peak deviations are not monotonically decreasing
+Signed PWM (heat positive, cool negative): -255 to +213 counts
+PWM saturation (|PWM| = 255): 6.14–10.16 s (4.01 s); 204.68–204.68 s (0.00 s)

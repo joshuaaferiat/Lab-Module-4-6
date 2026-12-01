@@ -1,0 +1,19 @@
+Trial 003 strip-chart analysis
+Run label: Unlabeled
+S18 evidence selection: Unselected; historical telemetry inferred as S18.3 — Apply zero-centered sinusoidal PWM
+Starting temperature: 22.46 °C
+Setpoint: 33.00 °C
+K_p: 10 PWM/°C
+K_i: 5–5 PWM/(°C s)
+Controller mode(s): diag_sine, manual
+Initial temperature(s) for the recorded setpoint steps: 22.46 °C, 22.45 °C
+PWM limit: ±255 counts
+Anti-windup: conditional integration after cooling compensation
+Sample interval (min/mean/max): 2.001/2.005/2.006 s
+T_ss: 23.60 °C (mean of final 20% of samples, from 132.45 s)
+First peak: 22.45 °C at 14.16 s
+Overshoot relative to T_ss: -1.15 °C relative to T_ss
+Later crossings of T_ss: 151.54 s
+Later peaks: maximum 22.45 °C at 20.17 s (|T − T_ss|=1.15 °C); maximum 22.45 °C at 26.19 s (|T − T_ss|=1.15 °C); minimum 22.44 °C at 28.19 s (|T − T_ss|=1.16 °C); maximum 22.45 °C at 30.20 s (|T − T_ss|=1.15 °C); minimum 22.43 °C at 40.22 s (|T − T_ss|=1.17 °C); minimum 22.43 °C at 46.23 s (|T − T_ss|=1.17 °C); maximum 22.44 °C at 48.24 s (|T − T_ss|=1.16 °C); minimum 22.43 °C at 50.24 s (|T − T_ss|=1.17 °C); maximum 22.44 °C at 52.25 s (|T − T_ss|=1.16 °C); minimum 22.43 °C at 54.25 s (|T − T_ss|=1.17 °C); minimum 22.43 °C at 62.27 s (|T − T_ss|=1.17 °C); maximum 22.38 °C at 92.34 s (|T − T_ss|=1.22 °C); minimum 22.37 °C at 94.35 s (|T − T_ss|=1.23 °C); minimum 22.37 °C at 100.36 s (|T − T_ss|=1.23 °C); maximum 22.38 °C at 102.37 s (|T − T_ss|=1.22 °C); minimum 22.37 °C at 120.42 s (|T − T_ss|=1.23 °C); minimum 22.36 °C at 140.48 s (|T − T_ss|=1.24 °C); minimum 22.36 °C at 148.50 s (|T − T_ss|=1.24 °C); maximum 26.21 °C at 156.52 s (|T − T_ss|=2.61 °C); minimum 24.68 °C at 162.54 s (|T − T_ss|=1.08 °C); later peak deviations are not monotonically decreasing
+Signed PWM (heat positive, cool negative): +0 to +0 counts
+PWM saturation (|PWM| = 255): none observed

@@ -1,0 +1,19 @@
+Trial 007 strip-chart analysis
+Run label: Unlabeled
+S18 evidence selection: Unselected; historical telemetry inferred as S18.3 — Apply zero-centered sinusoidal PWM
+Starting temperature: 23.07 °C
+Setpoint: 33.00 °C
+K_p: 10 PWM/°C
+K_i: 5–5 PWM/(°C s)
+Controller mode(s): diag_sine, manual, open
+Initial temperature(s) for the recorded setpoint steps: 23.07 °C, 23.06 °C, 23.06 °C, 23.05 °C, 23.40 °C
+PWM limit: ±255 counts
+Anti-windup: conditional integration after cooling compensation
+Sample interval (min/mean/max): 2.001/2.791/100.592 s
+T_ss: 26.39 °C (mean of final 20% of samples, from 204.98 s)
+First peak: 21.11 °C at 333.73 s
+Overshoot relative to T_ss: -5.28 °C relative to T_ss
+Later crossings of T_ss: none observed
+Later peaks: minimum 21.09 °C at 335.75 s (|T − T_ss|=5.30 °C); only one later peak; decay trend cannot be determined
+Signed PWM (heat positive, cool negative): -25 to +50 counts
+PWM saturation (|PWM| = 255): none observed

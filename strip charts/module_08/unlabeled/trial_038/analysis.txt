@@ -1,0 +1,19 @@
+Trial 038 strip-chart analysis
+Run label: Unlabeled
+S18 evidence selection: None selected
+Starting temperature: 27.09 °C
+Setpoint: 33.00 °C
+K_p: 10 PWM/°C
+K_i: 0.5–5 PWM/(°C s)
+Controller mode(s): manual, pi
+Initial temperature(s) for the recorded setpoint steps: 27.09 °C, 26.53 °C
+PWM limit: ±255 counts
+Anti-windup: conditional integration after cooling compensation
+Sample interval (min/mean/max): 2.032/2.037/2.050 s
+T_ss: 35.56 °C (mean of final 20% of samples, from 42.85 s)
+First peak: No local peak detected.
+Overshoot relative to T_ss: Not available (no local peak detected).
+Later crossings of T_ss: none observed
+Later peaks: No later local peaks detected.
+Signed PWM (heat positive, cool negative): +0 to +204 counts
+PWM saturation (|PWM| = 255): none observed

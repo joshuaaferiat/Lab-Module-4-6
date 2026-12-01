@@ -1,0 +1,16 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Run Module_08 (.venv312)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/Python/Module_08/Module_08.py",
+      "python": "${workspaceFolder}/.venv312/bin/python",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "purpose": ["debug-in-terminal"],
+      "justMyCode": true
+    }
+  ]
+}

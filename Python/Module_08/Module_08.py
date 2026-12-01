@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Module 8 live six-thermistor GUI for open-loop, P, and PI TEC control."""
+"""Module 8 live GUI for raw sinusoid diagnostics and corrected TEC control."""
 
 import csv
 import logging
@@ -23,10 +23,11 @@ def expose_macos_qt_plugins():
     if sys.platform != "darwin":
         return
 
-    plugin_dir = Path(
+    plugin_root = Path(
         QtCore.QLibraryInfo.path(QtCore.QLibraryInfo.LibraryPath.PluginsPath)
-    ) / "platforms"
-    for path in (plugin_dir, *plugin_dir.glob("*.dylib")):
+    )
+    plugin_dir = plugin_root / "platforms"
+    for path in (plugin_root, plugin_dir, *plugin_dir.glob("*.dylib")):
         flags = path.stat().st_flags
         if flags & stat.UF_HIDDEN:
             os.chflags(path, flags & ~stat.UF_HIDDEN)
@@ -49,13 +50,16 @@ CSV_PATH = (
     / "thermistor_data.csv"
 )
 STRIP_CHART_DIR = Path(__file__).resolve().parents[2] / "strip charts" / "module_08"
+S18_TABLE_PATH = Path(__file__).resolve().parents[2] / "S18_evidence_table.md"
 KP_PWM_PER_C = 10.0
 MAX_PWM = 255
+CHI_HEAT_C_PER_PWM = 0.502
 
 HEAT_COLOR = "#c43b32"
 COOL_COLOR = "#2475a8"
-MIN_SAFE_TEMPERATURE_C = 10.0
+MIN_COMMAND_TEMPERATURE_C = -10.0
 MAX_SAFE_TEMPERATURE_C = 60.0
+S18_MAX_ROD_BASE_TEMPERATURE_C = 56.0
 PLOT_BACKGROUND = "#202020"
 PLOT_FOREGROUND = "#f0f0f0"
 TEMPERATURE_SERIES = (
@@ -69,14 +73,17 @@ TEMPERATURE_SERIES = (
 )
 
 # Keep this field order synchronized with the Arduino DATA record.
-DATA_RECORD_HEADER = (
+LEGACY_DATA_RECORD_HEADER = (
     "record_type",
     "elapsed_ms",
     "operating_state",
     "control_mode",
-    "schedule_step",
+    "run_segment",
+    "waveform_active",
     "ta_C",
     "tb_C",
+    "ua_pwm",
+    "ub_pwm",
     "period_ms",
     "ambient_C",
     "setpoint_C",
@@ -92,6 +99,93 @@ DATA_RECORD_HEADER = (
     "applied_signed_pwm",
     "safety",
 )
+CONTROLLER_GAIN_FIELDS = ("kp_pwm_per_C", "ki_pwm_per_C_s")
+DATA_RECORD_HEADER = LEGACY_DATA_RECORD_HEADER + CONTROLLER_GAIN_FIELDS
+
+S18_ACTION_LABELS = {
+    f"S18.{number}": label
+    for number, label in (
+        (1, "Verify measurement and safety limits"),
+        (2, "Verify live display and saved record"),
+        (3, "Apply zero-centered sinusoidal PWM"),
+        (4, "Apply positive-only sinusoidal PWM"),
+        (5, "Specify setpoint and construct feedforward"),
+        (6, "Apply the feedforward command"),
+        (7, "Repeat with P and PI control"),
+        (8, "Compare measured boundary responses"),
+        (9, "Settle, fit, and improve the first pilot run"),
+        (10, "Select and test a second usable frequency"),
+    )
+}
+
+STRIP_CHART_SELECTION_LABELS = {
+    "Stage 5": "Stage 5",
+    "Stage 6": "Stage 6",
+    "other": "other",
+}
+
+
+def update_s18_evidence_table(
+    table_path: Path,
+    action_id: str,
+    evidence: str,
+    result: str,
+    departure: str,
+    preserve_departure: bool = False,
+):
+    if action_id not in S18_ACTION_LABELS:
+        raise ValueError(f"Unknown S18 action {action_id!r}")
+
+    content = table_path.read_text(encoding="utf-8")
+    row_pattern = re.compile(
+        rf"^\| \*\*{re.escape(action_id)} —.*$",
+        flags=re.MULTILINE,
+    )
+    match = row_pattern.search(content)
+    if match is None:
+        raise ValueError(f"Could not find {action_id} row in {table_path}")
+
+    def safe_cell(value: str) -> str:
+        return " ".join(value.replace("|", r"\|").split())
+
+    if preserve_departure:
+        old_cells = match.group().strip().strip("|").split("|")
+
+        def operator_content(value: str, marker: str) -> str:
+            value = value.strip()
+            if marker in value:
+                return value.split(marker, 1)[1].strip()
+            if value.startswith("Auto "):
+                return ""
+            return value
+
+        prior_evidence = operator_content(
+            old_cells[1], "; Operator evidence:"
+        )
+        prior_result = operator_content(old_cells[2], "; Operator result:")
+        prior_departure = operator_content(
+            old_cells[3], "; Operator departure:"
+        )
+        evidence = f"Auto evidence: {evidence}"
+        result = f"Auto result: {result}"
+        if prior_evidence:
+            evidence += f"; Operator evidence: {prior_evidence}"
+        if prior_result:
+            result += f"; Operator result: {prior_result}"
+        departure = (
+            "Auto note: settling, fits, and procedural observations require "
+            "operator verification."
+        )
+        if prior_departure:
+            departure += f"; Operator departure: {prior_departure}"
+    new_row = (
+        f"| **{action_id} — {S18_ACTION_LABELS[action_id]}** | "
+        f"{safe_cell(evidence)} | {safe_cell(result)} | {safe_cell(departure)} |"
+    )
+    updated = content[: match.start()] + new_row + content[match.end() :]
+    temporary_path = table_path.with_name(f".{table_path.name}.tmp")
+    temporary_path.write_text(updated, encoding="utf-8")
+    temporary_path.replace(table_path)
 
 
 def parse_serial_record(line: str) -> tuple[dict | None, str | None]:
@@ -102,60 +196,152 @@ def parse_serial_record(line: str) -> tuple[dict | None, str | None]:
 
     if not fields or fields[0] != "DATA":
         return None, "record does not start with DATA"
-    if len(fields) != len(DATA_RECORD_HEADER):
-        return None, f"expected {len(DATA_RECORD_HEADER)} fields, received {len(fields)}"
+    if len(fields) not in (
+        len(LEGACY_DATA_RECORD_HEADER),
+        len(DATA_RECORD_HEADER),
+    ):
+        return None, (
+            f"expected {len(LEGACY_DATA_RECORD_HEADER)} or "
+            f"{len(DATA_RECORD_HEADER)} fields, received {len(fields)}"
+        )
 
     try:
         elapsed_ms = int(fields[1])
-        schedule_step = int(fields[4])
-        center_c, amplitude_c = float(fields[5]), float(fields[6])
-        period_ms = int(fields[7])
-        ambient_c = float(fields[8])
-        setpoint_c = float(fields[9])
-        feedforward_pwm = float(fields[10])
-        temperatures = [float(value) for value in fields[11:17]]
-        raw_command_pwm = float(fields[17])
-        cooling_ratio = float(fields[18])
-        applied_signed_pwm = int(fields[19])
-        safety = int(fields[20])
+        run_segment = int(fields[4])
+        waveform_active = int(fields[5])
+        center_c, amplitude_c = float(fields[6]), float(fields[7])
+        offset_pwm, amplitude_pwm = float(fields[8]), float(fields[9])
+        period_ms = int(fields[10])
+        ambient_c = float(fields[11])
+        setpoint_c = float(fields[12])
+        feedforward_pwm = float(fields[13])
+        temperatures = [float(value) for value in fields[14:20]]
+        raw_command_pwm = float(fields[20])
+        cooling_ratio = float(fields[21])
+        applied_signed_pwm = int(fields[22])
+        safety = int(fields[23])
+        kp_pwm_per_C = ki_pwm_per_C_s = None
+        if len(fields) == len(DATA_RECORD_HEADER):
+            gain_fields = [value.strip() for value in fields[24:26]]
+            if any(gain_fields) and not all(gain_fields):
+                raise ValueError("Kp and Ki must both be present or both be empty")
+            if all(gain_fields):
+                kp_pwm_per_C, ki_pwm_per_C_s = map(float, gain_fields)
     except ValueError as exc:
         return None, f"invalid numeric field: {exc}"
 
     state, mode = fields[2], fields[3]
     if state not in {"RUNNING", "MANUAL", "STOPPED", "SAFETY"}:
         return None, f"unknown operating state {state!r}"
-    if mode not in {"MANUAL", "OPEN", "P", "PI"}:
+    if mode not in {"MANUAL", "DIAG_SINE", "DIAG_HEAT", "OPEN", "P", "PI"}:
         return None, f"unknown control mode {mode!r}"
     numeric_values = (
         center_c,
         amplitude_c,
+        offset_pwm,
+        amplitude_pwm,
         ambient_c,
         setpoint_c,
         feedforward_pwm,
         raw_command_pwm,
         cooling_ratio,
+        *(
+            (kp_pwm_per_C, ki_pwm_per_C_s)
+            if kp_pwm_per_C is not None
+            else ()
+        ),
     )
     if not all(math.isfinite(value) for value in numeric_values):
         return None, "non-finite controller or schedule value"
+    if kp_pwm_per_C is not None and not 0.0 <= kp_pwm_per_C <= 100.0:
+        return None, "Kp is outside the configured 0–100 PWM/°C range"
+    if ki_pwm_per_C_s is not None and not 0.0 <= ki_pwm_per_C_s <= 100.0:
+        return None, "Ki is outside the configured 0–100 PWM/(°C s) range"
     if any(not (math.isfinite(value) or math.isnan(value)) for value in temperatures):
         return None, "invalid temperature value"
-    if elapsed_ms < 0 or schedule_step < -1 or not 100000 <= period_ms <= 3600000:
-        return None, "elapsed time, schedule step, or period is out of range"
-    if not MIN_SAFE_TEMPERATURE_C <= setpoint_c <= MAX_SAFE_TEMPERATURE_C:
-        return None, "setpoint is outside the configured safety limits"
-    if not MIN_SAFE_TEMPERATURE_C <= ambient_c <= MAX_SAFE_TEMPERATURE_C:
-        return None, "ambient reference is outside the configured safety limits"
-    if (
-        center_c - abs(amplitude_c) < MIN_SAFE_TEMPERATURE_C
+    if elapsed_ms < 0 or run_segment < 0 or not 100000 <= period_ms <= 3600000:
+        return None, "elapsed time, run segment, or period is out of range"
+    if waveform_active not in (0, 1):
+        return None, "waveform_active must be 0 or 1"
+    waveform_active = bool(waveform_active)
+    if mode.startswith("DIAG_") and state == "RUNNING" and not waveform_active:
+        return None, "running diagnostic mode must report an active waveform"
+    if not MIN_COMMAND_TEMPERATURE_C <= setpoint_c <= MAX_SAFE_TEMPERATURE_C:
+        return None, "setpoint is outside the configured command range"
+    if not MIN_COMMAND_TEMPERATURE_C <= ambient_c <= MAX_SAFE_TEMPERATURE_C:
+        return None, "ambient reference is outside the configured command range"
+    # Raw-sine amplitude is a PWM command, not a temperature excursion target.
+    if mode != "DIAG_SINE" and (
+        center_c - abs(amplitude_c) < MIN_COMMAND_TEMPERATURE_C
         or center_c + abs(amplitude_c) > MAX_SAFE_TEMPERATURE_C
     ):
-        return None, "sinusoid exceeds the configured safety limits"
+        return None, "temperature sinusoid exceeds the configured safety limits"
     if cooling_ratio <= 0.0:
         return None, "cooling ratio must be positive"
     if not -MAX_PWM <= feedforward_pwm <= MAX_PWM:
         return None, "feedforward PWM is outside the hardware limit"
+    if not 0.0 <= offset_pwm <= MAX_PWM or not 0.0 <= amplitude_pwm <= MAX_PWM:
+        return None, "diagnostic PWM parameters are outside the hardware limit"
+    inactive_diagnostic = (
+        mode in {"DIAG_SINE", "DIAG_HEAT"}
+        and not waveform_active
+        and offset_pwm == 0.0
+        and amplitude_pwm == 0.0
+        and raw_command_pwm == 0.0
+    )
+    if mode == "DIAG_SINE" and not inactive_diagnostic:
+        if offset_pwm != 0.0 or amplitude_pwm <= 0.0:
+            return None, "raw sine requires ua=0 and ub>0"
+        expected_amplitude_pwm = amplitude_c / CHI_HEAT_C_PER_PWM
+        if abs(center_c - ambient_c) > 0.02 or abs(
+            amplitude_pwm - expected_amplitude_pwm
+        ) > 0.03:
+            return None, "raw sine parameters disagree with the heating-slope conversion"
+        if amplitude_pwm > MAX_PWM or abs(raw_command_pwm) > MAX_PWM:
+            return None, "raw sine exceeds the hardware PWM limit"
+        if state == "RUNNING":
+            if abs(raw_command_pwm) > amplitude_pwm + 0.02:
+                return None, "raw sine command exceeds its requested amplitude"
+        elif raw_command_pwm != 0.0:
+            return None, "inactive raw sine must report a zero command"
+    elif mode == "DIAG_HEAT" and not inactive_diagnostic:
+        if not (offset_pwm > amplitude_pwm > 0.0):
+            return None, "heating diagnostic requires ua>ub>0"
+        if offset_pwm + amplitude_pwm > MAX_PWM:
+            return None, "heating diagnostic exceeds the hardware PWM limit"
+        expected_offset_pwm = (center_c - ambient_c) / CHI_HEAT_C_PER_PWM
+        expected_amplitude_pwm = amplitude_c / CHI_HEAT_C_PER_PWM
+        if abs(offset_pwm - expected_offset_pwm) > 0.03 or abs(
+            amplitude_pwm - expected_amplitude_pwm
+        ) > 0.03:
+            return None, "heating diagnostic parameters disagree with the S18.5 conversion"
+        if state == "RUNNING":
+            if not 0.0 <= raw_command_pwm <= MAX_PWM:
+                return None, "heating diagnostic command left the heating branch or PWM range"
+            if not (
+                offset_pwm - amplitude_pwm - 0.02
+                <= raw_command_pwm
+                <= offset_pwm + amplitude_pwm + 0.02
+            ):
+                return None, "heating diagnostic command exceeds its requested PWM envelope"
+        elif raw_command_pwm != 0.0:
+            return None, "inactive heating diagnostic must report a zero raw command"
+        if center_c - amplitude_c < MIN_COMMAND_TEMPERATURE_C or (
+            center_c + amplitude_c > MAX_SAFE_TEMPERATURE_C
+        ):
+            return None, "heating diagnostic temperature range is outside safety limits"
+    elif mode not in {"DIAG_SINE", "DIAG_HEAT"} and (
+        offset_pwm != 0.0 or amplitude_pwm != 0.0
+    ):
+        return None, "non-diagnostic mode must report ua=ub=0"
     if not -MAX_PWM <= applied_signed_pwm <= MAX_PWM:
         return None, "applied signed PWM is outside the hardware limit"
+    if mode in {"DIAG_SINE", "DIAG_HEAT"}:
+        expected_applied_pwm = math.copysign(
+            math.floor(abs(raw_command_pwm) + 0.5), raw_command_pwm
+        )
+        if abs(applied_signed_pwm - expected_applied_pwm) > 0.01:
+            return None, "diagnostic applied PWM does not match the raw command"
     if safety not in (0, 1):
         return None, "safety must be 0 or 1"
     if state == "SAFETY" and (safety != 0 or applied_signed_pwm != 0):
@@ -179,9 +365,13 @@ def parse_serial_record(line: str) -> tuple[dict | None, str | None]:
         "elapsed_ms": elapsed_ms,
         "operating_state": state,
         "control_mode": mode.lower(),
-        "schedule_step": schedule_step,
+        "run_segment": run_segment,
+        "schedule_step": run_segment,
+        "waveform_active": waveform_active,
         "ta_C": center_c,
         "tb_C": amplitude_c,
+        "ua_pwm": offset_pwm,
+        "ub_pwm": amplitude_pwm,
         "period_ms": period_ms,
         "ambient_C": ambient_c,
         "setpoint_C": setpoint_c,
@@ -196,6 +386,8 @@ def parse_serial_record(line: str) -> tuple[dict | None, str | None]:
         "raw_command_pwm": raw_command_pwm,
         "cooling_ratio": cooling_ratio,
         "applied_signed_pwm": applied_signed_pwm,
+        "kp_pwm_per_C": kp_pwm_per_C,
+        "ki_pwm_per_C_s": ki_pwm_per_C_s,
         "pwm": abs(applied_signed_pwm),
         "heat_cool": int(applied_signed_pwm > 0),
         "safety": safety,
@@ -208,7 +400,15 @@ def parse_measurement(line: str):
     return measurement
 
 
+def tec_temperature_is_within_cutoff(temperature_c: float) -> bool:
+    return math.isfinite(temperature_c) and temperature_c <= MAX_SAFE_TEMPERATURE_C
+
+
 def append_raw_record(path: Path, file_handle, raw_record: str):
+    fields = next(csv.reader([raw_record], strict=True))
+    if len(fields) == len(LEGACY_DATA_RECORD_HEADER):
+        fields[24:24] = ["", ""]
+        raw_record = ",".join(fields)
     if file_handle is None:
         path.parent.mkdir(parents=True, exist_ok=True)
         file_handle = path.open("x", encoding="utf-8", newline="")
@@ -216,6 +416,95 @@ def append_raw_record(path: Path, file_handle, raw_record: str):
     file_handle.write(raw_record + "\n")
     file_handle.flush()
     return file_handle
+
+
+def s18_actions_for_record(measurement: dict) -> set[str]:
+    actions = {"S18.2"}
+    mode = measurement["control_mode"]
+    if mode == "diag_sine" and measurement["waveform_active"]:
+        actions.add("S18.3")
+    elif mode == "diag_heat" and measurement["waveform_active"]:
+        actions.update({"S18.4", "S18.5"})
+    elif measurement["waveform_active"] and mode in {"open", "p", "pi"}:
+        actions.add("S18.6" if mode == "open" else "S18.7")
+        if measurement["period_ms"] == 100000:
+            actions.update({"S18.8", "S18.9"})
+        elif measurement["period_ms"] == 200000:
+            actions.add("S18.10")
+    return actions
+
+
+def s18_segment_summary(records: list[dict], action_id: str) -> str:
+    latest = records[-1]
+    samples = len(records)
+    if action_id == "S18.2":
+        return (
+            f"GUI parsed and saved {samples} valid record(s); latest record has "
+            f"TEC={latest['tec_C']:.2f} °C, rods="
+            + ", ".join(
+                f"{latest[f'rod{number}_C']:.2f}"
+                for number in range(1, 6)
+            )
+            + " °C. Live hardware verification remains an operator check."
+        )
+
+    if action_id == "S18.8":
+        modes = ", ".join(sorted({item["control_mode"].upper() for item in records}))
+        periods = ", ".join(
+            f"{period / 1000:g} s"
+            for period in sorted({item["period_ms"] for item in records})
+        )
+        return (
+            f"Records saved for modes {modes or 'none'} at periods "
+            f"{periods or 'none'}; n={samples}. This is a run inventory, "
+            "not a common-setting fit or performance comparison."
+        )
+
+    finite_tec = [item["tec_C"] for item in records if math.isfinite(item["tec_C"])]
+    if finite_tec:
+        tec_summary = (
+            f"TEC observed range {min(finite_tec):.2f}–{max(finite_tec):.2f} °C "
+            f"(mean {sum(finite_tec) / len(finite_tec):.2f} °C)"
+        )
+    else:
+        tec_summary = "No finite TEC measurements"
+    pwm_values = [item["applied_signed_pwm"] for item in records]
+    settings = (
+        f"mode={latest['control_mode'].upper()}, period="
+        f"{latest['period_ms'] / 1000:g} s, segment={latest['run_segment']}, "
+        f"n={samples}, signed PWM {min(pwm_values):+d}..{max(pwm_values):+d}"
+    )
+    if latest["control_mode"] in {"p", "pi"}:
+        kp_values = [
+            item["kp_pwm_per_C"]
+            for item in records
+            if item["kp_pwm_per_C"] is not None
+        ]
+        ki_values = [
+            item["ki_pwm_per_C_s"]
+            for item in records
+            if item["ki_pwm_per_C_s"] is not None
+        ]
+        if kp_values and ki_values:
+            settings += (
+                f"; Kp={min(kp_values):g}–{max(kp_values):g} PWM/°C, "
+                f"Ki={min(ki_values):g}–{max(ki_values):g} PWM/(°C s)"
+            )
+    if action_id == "S18.4":
+        settings += (
+            f"; positive-only PWM ua={latest['ua_pwm']:.2f}, "
+            f"ub={latest['ub_pwm']:.2f} PWM"
+        )
+    elif action_id == "S18.5":
+        offset_pwm = (
+            latest["ta_C"] - latest["ambient_C"]
+        ) / CHI_HEAT_C_PER_PWM
+        amplitude_pwm = latest["tb_C"] / CHI_HEAT_C_PER_PWM
+        settings += (
+            f"; S18.5 calculation ua={offset_pwm:.2f}, "
+            f"ub={amplitude_pwm:.2f} PWM"
+        )
+    return f"{settings}; {tec_summary}. No fit or pass criterion inferred."
 
 
 def configure_temperature_plot(plot, title: str = "Temperature vs Time"):
@@ -247,13 +536,113 @@ def add_temperature_series(plot, records):
 
 def next_strip_chart_trial_number(output_dir: Path) -> int:
     trial_numbers = []
-    for path in output_dir.iterdir() if output_dir.exists() else ():
+    for path in output_dir.rglob("trial_*") if output_dir.exists() else ():
         folder_match = re.fullmatch(r"trial_(\d+)", path.name)
         file_match = re.fullmatch(r"trial_(\d+)_.*", path.name)
         match = folder_match or file_match
         if match is not None:
             trial_numbers.append(int(match.group(1)))
     return max(trial_numbers, default=0) + 1
+
+
+def s18_strip_chart_folder(s18_action_id: str = "") -> str:
+    if re.fullmatch(r"S18\.(?:[1-9]|10)", s18_action_id):
+        return "18." + s18_action_id.removeprefix("S18.")
+    if s18_action_id in STRIP_CHART_SELECTION_LABELS:
+        return s18_action_id
+    return "unlabeled"
+
+
+def s18_strip_chart_title(
+    s18_action_id: str,
+    run_label: str,
+    trial_number: int,
+) -> str:
+    if s18_action_id in S18_ACTION_LABELS:
+        return f"{s18_action_id} — {S18_ACTION_LABELS[s18_action_id]}"
+    if s18_action_id in STRIP_CHART_SELECTION_LABELS:
+        return s18_action_id
+    return f"Goldilocks run: {run_label or f'Trial {trial_number:03d}'}"
+
+
+def ensure_s18_strip_chart_folders(output_dir: Path):
+    (output_dir / "unlabeled").mkdir(parents=True, exist_ok=True)
+    for number in range(1, 11):
+        (output_dir / f"18.{number}").mkdir(parents=True, exist_ok=True)
+    for folder_name in STRIP_CHART_SELECTION_LABELS:
+        (output_dir / folder_name).mkdir(parents=True, exist_ok=True)
+
+
+def update_s18_strip_chart_sort(output_dir: Path):
+    if not output_dir.exists():
+        return
+
+    grouped = {action_id: [] for action_id in S18_ACTION_LABELS}
+    grouped_selection = {
+        selection: [] for selection in STRIP_CHART_SELECTION_LABELS
+    }
+    unselected = []
+    for trial_dir in sorted(output_dir.rglob("trial_*"), key=lambda path: path.as_posix()):
+        report_path = trial_dir / "analysis.txt"
+        if not report_path.exists():
+            continue
+        report = report_path.read_text(encoding="utf-8")
+        match = re.search(
+            r"^S18 evidence selection:\s*(S18\.\d+|Stage 5|Stage 6|other)\b",
+            report,
+            flags=re.MULTILINE,
+        )
+        if match is None:
+            inferred_match = re.search(
+                r"historical telemetry inferred as (S18\.\d+)\b",
+                report,
+            )
+            action_id = inferred_match.group(1) if inferred_match else None
+        else:
+            action_id = match.group(1)
+        if action_id in grouped:
+            grouped[action_id].append(trial_dir)
+        elif action_id in grouped_selection:
+            grouped_selection[action_id].append(trial_dir)
+        else:
+            unselected.append(trial_dir)
+
+    lines = [
+        "# Module 8 strip charts sorted by S18 evidence selection",
+        "",
+        "Each chart is listed under the S18 action selected when it was saved.",
+        "Historical reports remain marked separately when they have no recorded selection.",
+        "",
+    ]
+    for action_id, label in S18_ACTION_LABELS.items():
+        if not grouped[action_id]:
+            continue
+        lines.append(f"## {action_id} - {label}")
+        lines.append("")
+        for trial_dir in grouped[action_id]:
+            relative = trial_dir.relative_to(output_dir).as_posix()
+            lines.append(f"- [{trial_dir.name}]({relative}/)")
+        lines.append("")
+    for selection in STRIP_CHART_SELECTION_LABELS:
+        if not grouped_selection[selection]:
+            continue
+        lines.append(f"## {selection}")
+        lines.append("")
+        for trial_dir in grouped_selection[selection]:
+            relative = trial_dir.relative_to(output_dir).as_posix()
+            lines.append(f"- [{trial_dir.name}]({relative}/)")
+        lines.append("")
+    if unselected:
+        lines.extend(["## Unselected", ""])
+        for trial_dir in unselected:
+            relative = trial_dir.relative_to(output_dir).as_posix()
+            lines.append(f"- [{trial_dir.name}]({relative}/)")
+        lines.append("")
+
+    (output_dir / "S18_strip_chart_sort.md").write_text(
+        "\n".join(lines),
+        encoding="utf-8",
+    )
 
 
 def analyze_strip_chart(records):
@@ -337,7 +726,16 @@ def analyze_strip_chart(records):
             )
             saturation_start = None
 
-    gains = [item["kp_pwm_per_C"] for item in records]
+    kp_gains = [
+        item.get("kp_pwm_per_C")
+        for item in records
+        if item.get("kp_pwm_per_C") is not None
+    ]
+    ki_gains = [
+        item.get("ki_pwm_per_C_s")
+        for item in records
+        if item.get("ki_pwm_per_C_s") is not None
+    ]
     sample_intervals = [
         item["sample_interval_s"]
         for item in records
@@ -375,10 +773,10 @@ def analyze_strip_chart(records):
         "signed_pwm_min": min(signed_pwm),
         "signed_pwm_max": max(signed_pwm),
         "saturation_intervals": saturation_intervals,
-        "kp_min": min(gains),
-        "kp_max": max(gains),
-        "ki_min": min(item["ki_pwm_per_C_s"] for item in records),
-        "ki_max": max(item["ki_pwm_per_C_s"] for item in records),
+        "kp_min": min(kp_gains) if kp_gains else None,
+        "kp_max": max(kp_gains) if kp_gains else None,
+        "ki_min": min(ki_gains) if ki_gains else None,
+        "ki_max": max(ki_gains) if ki_gains else None,
         "control_modes": sorted({item["control_mode"] for item in records}),
         "run_label": records[0]["run_label"],
         "initial_temperatures_C": initial_temperatures,
@@ -388,7 +786,11 @@ def analyze_strip_chart(records):
     }
 
 
-def format_strip_chart_report(trial_number: int, analysis):
+def format_strip_chart_report(
+    trial_number: int,
+    analysis,
+    s18_action_id: str = "",
+):
     first_peak = analysis["first_peak"]
     if first_peak is None:
         peak_description = "No local peak detected."
@@ -400,13 +802,25 @@ def format_strip_chart_report(trial_number: int, analysis):
         )
         overshoot_description = f"{analysis['overshoot_C']:.2f} °C relative to T_ss"
 
-    if analysis["kp_min"] == analysis["kp_max"]:
+    if analysis["kp_min"] is None:
+        gain_description = "not recorded"
+    elif analysis["kp_min"] == analysis["kp_max"]:
         gain_description = f"{analysis['kp_min']:g} PWM/°C"
     else:
         gain_description = (
             f"{analysis['kp_min']:g}–{analysis['kp_max']:g} PWM/°C "
             "(varied during run)"
         )
+    ki_description = (
+        "not recorded"
+        if analysis["ki_min"] is None
+        else (
+            f"{analysis['ki_min']:g}–{analysis['ki_max']:g} "
+            "PWM/(°C s)"
+            if analysis["ki_min"] != analysis["ki_max"]
+            else f"{analysis['ki_min']:g} PWM/(°C s)"
+        )
+    )
 
     crossings = (
         ", ".join(f"{time_s:.2f} s" for time_s in analysis["later_crossings_s"])
@@ -444,13 +858,20 @@ def format_strip_chart_report(trial_number: int, analysis):
         [
             f"Trial {trial_number:03d} strip-chart analysis",
             f"Run label: {analysis['run_label'] or 'Unlabeled'}",
+            (
+                "S18 evidence selection: "
+                f"{s18_action_id}: {S18_ACTION_LABELS[s18_action_id]}"
+                if s18_action_id in S18_ACTION_LABELS
+                else (
+                    f"S18 evidence selection: {s18_action_id}"
+                    if s18_action_id in STRIP_CHART_SELECTION_LABELS
+                    else "S18 evidence selection: None selected"
+                )
+            ),
             f"Starting temperature: {analysis['start_temperature_C']:.2f} °C",
             f"Setpoint: {analysis['setpoint_C']:.2f} °C",
             f"K_p: {gain_description}",
-            (
-                f"K_i: {analysis['ki_min']:g}–{analysis['ki_max']:g} "
-                "PWM/(°C s)"
-            ),
+            f"K_i: {ki_description}",
             f"Controller mode(s): {', '.join(analysis['control_modes'])}",
             (
                 "Initial temperature(s) for the recorded setpoint steps: "
@@ -489,16 +910,24 @@ def create_strip_chart(
     trial_number: int,
     output_dir: Path,
     run_label: str = "",
+    s18_action_id: str = "",
 ):
     if not records:
         return None
 
+    ensure_s18_strip_chart_folders(output_dir)
     analysis = analyze_strip_chart(records)
-    trial_dir = output_dir / f"trial_{trial_number:03d}"
+    category_dir = output_dir / s18_strip_chart_folder(s18_action_id)
+    trial_dir = category_dir / f"trial_{trial_number:03d}"
     trial_dir.mkdir(parents=True, exist_ok=False)
     chart = pg.GraphicsLayoutWidget()
+    chart_title = s18_strip_chart_title(
+        s18_action_id,
+        run_label,
+        trial_number,
+    )
     chart.setWindowTitle(
-        f"Trial {trial_number:03d} {run_label}: "
+        f"{chart_title}: "
         f"T_start={analysis['start_temperature_C']:.2f} °C, "
         f"T_set={analysis['setpoint_C']:.2f} °C, "
         f"T_ss={analysis['steady_temperature_C']:.2f} °C, "
@@ -507,7 +936,7 @@ def create_strip_chart(
     temperature_plot = chart.addPlot(row=0, col=0)
     configure_temperature_plot(
         temperature_plot,
-        title=f"Goldilocks run: {run_label or f'Trial {trial_number:03d}'}",
+        title=chart_title,
     )
     add_temperature_series(temperature_plot, records)
     chart.resize(1200, 900)
@@ -523,9 +952,10 @@ def create_strip_chart(
 
     report_path = trial_dir / "analysis.txt"
     report_path.write_text(
-        format_strip_chart_report(trial_number, analysis) + "\n",
+        format_strip_chart_report(trial_number, analysis, s18_action_id) + "\n",
         encoding="utf-8",
     )
+    update_s18_strip_chart_sort(output_dir)
     chart.close()
     return chart_path
 
@@ -560,6 +990,13 @@ class SerialWorker(QtCore.QThread):
     def send_sinusoid(self, center_c: float, amplitude_c: float, period_s: int):
         self.send_line(
             f"SET SINE {center_c:.2f} {amplitude_c:.2f} {period_s * 1000}"
+        )
+
+    def send_diagnostic_sinusoid(
+        self, center_c: float, amplitude_c: float, period_s: int
+    ):
+        self.send_line(
+            f"SET DIAG {center_c:.2f} {amplitude_c:.2f} {period_s * 1000}"
         )
 
     def stop(self):
@@ -608,6 +1045,13 @@ class CalibrationWindow(QtWidgets.QMainWindow):
         self.resize(1050, 760)
         self.records = deque(maxlen=6000)
         self.run_records = []
+        self.sine_amplitude_temperature_c = 16.0
+        self.sine_center_temperature_c = 40.0
+        self.sine_amplitude_pwm = 50.0
+        self.sine_heat_offset_pwm = 40.0
+        self.sine_heat_amplitude_pwm = 30.0
+        self.evidence_segments: dict[int, list[dict]] = {}
+        self.last_evidence_update_at = 0.0
         self.strip_chart_trial_number = next_strip_chart_trial_number(STRIP_CHART_DIR)
         run_timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         self.csv_path = CSV_PATH.with_name(
@@ -620,11 +1064,11 @@ class CalibrationWindow(QtWidgets.QMainWindow):
         self.last_valid_record_at = None
         self.malformed_record_count = 0
         self.latest_temperature_c = None
+        self.latest_ambient_c = None
         self.latest_measurement_time_s = None
         self.run_initial_temperature_c = None
         self.step_initial_temperature_c = None
-        self.last_recorded_setpoint_c = None
-        self.last_recorded_schedule_step = None
+        self.last_recorded_run_segment = None
         self.temperature_cutoff_tripped = False
 
         central = QtWidgets.QWidget()
@@ -680,11 +1124,15 @@ class CalibrationWindow(QtWidgets.QMainWindow):
         control_mode = QtWidgets.QVBoxLayout()
         self.control_mode_value = QtWidgets.QComboBox()
         self.control_mode_value.addItem("Manual", "manual")
+        self.control_mode_value.addItem("Diagnostic raw sine", "diag_sine")
+        self.control_mode_value.addItem(
+            "Diagnostic heating sine", "diag_heat"
+        )
         self.control_mode_value.addItem("Open-loop feedforward", "open")
         self.control_mode_value.addItem("P control", "p")
         self.control_mode_value.addItem("PI control", "pi")
         self.setpoint_value = QtWidgets.QDoubleSpinBox()
-        self.setpoint_value.setRange(MIN_SAFE_TEMPERATURE_C, MAX_SAFE_TEMPERATURE_C)
+        self.setpoint_value.setRange(MIN_COMMAND_TEMPERATURE_C, MAX_SAFE_TEMPERATURE_C)
         self.setpoint_value.setDecimals(1)
         self.setpoint_value.setSuffix(" °C")
         self.setpoint_value.setValue(33.0)
@@ -724,15 +1172,19 @@ class CalibrationWindow(QtWidgets.QMainWindow):
 
         schedule_row = QtWidgets.QHBoxLayout()
         self.sine_center_value = QtWidgets.QDoubleSpinBox()
-        self.sine_center_value.setRange(10.0, 60.0)
+        self.sine_center_value.setRange(
+            MIN_COMMAND_TEMPERATURE_C, MAX_SAFE_TEMPERATURE_C
+        )
         self.sine_center_value.setDecimals(1)
-        self.sine_center_value.setValue(40.0)
+        self.sine_center_value.setValue(self.sine_center_temperature_c)
         self.sine_center_value.setSuffix(" °C")
         self.sine_amplitude_value = QtWidgets.QDoubleSpinBox()
         self.sine_amplitude_value.setRange(0.0, 25.0)
         self.sine_amplitude_value.setDecimals(1)
-        self.sine_amplitude_value.setValue(16.0)
+        self.sine_amplitude_value.setValue(self.sine_amplitude_temperature_c)
         self.sine_amplitude_value.setSuffix(" °C")
+        self.sine_center_label = QtWidgets.QLabel("Ta")
+        self.sine_amplitude_label = QtWidgets.QLabel("Tb")
         self.sine_period_value = QtWidgets.QSpinBox()
         self.sine_period_value.setRange(100, 3600)
         self.sine_period_value.setSingleStep(50)
@@ -741,11 +1193,15 @@ class CalibrationWindow(QtWidgets.QMainWindow):
         self.sine_button = QtWidgets.QPushButton("Start sinusoid")
         self.sine_button.setCheckable(True)
         self.sine_button.setToolTip(
-            "Run Ta + Tb sin(2 pi t / period). Module 8 requires periods >= 100 s."
+            "For DIAG_SINE, u_b is entered directly in PWM counts around room "
+            "temperature; u_a=0 and the measured-temperature cutoff remains "
+            "active. For DIAG_HEAT (S18.4), u_a and u_b are direct PWM counts "
+            "with u_a>u_b>0 and u_a+u_b<=255. For OPEN/P/PI, Ta and Tb define "
+            "the temperature setpoint schedule. Period must be >= 100 s."
         )
-        schedule_row.addWidget(QtWidgets.QLabel("Ta"))
+        schedule_row.addWidget(self.sine_center_label)
         schedule_row.addWidget(self.sine_center_value)
-        schedule_row.addWidget(QtWidgets.QLabel("Tb"))
+        schedule_row.addWidget(self.sine_amplitude_label)
         schedule_row.addWidget(self.sine_amplitude_value)
         schedule_row.addWidget(QtWidgets.QLabel("Period"))
         schedule_row.addWidget(self.sine_period_value)
@@ -762,6 +1218,41 @@ class CalibrationWindow(QtWidgets.QMainWindow):
         run_details.addWidget(self.run_label_value, 1)
         left_layout.addLayout(run_details)
 
+        evidence_group = QtWidgets.QGroupBox(
+            "S18 evidence (eligible runs update automatically)"
+        )
+        evidence_layout = QtWidgets.QVBoxLayout(evidence_group)
+        evidence_action_row = QtWidgets.QHBoxLayout()
+        self.evidence_action_value = QtWidgets.QComboBox()
+        self.evidence_action_value.addItem(
+            "Select an S18 action for a written observation", ""
+        )
+        for action_id, label in S18_ACTION_LABELS.items():
+            self.evidence_action_value.addItem(f"{action_id}: {label}", action_id)
+        for selection in STRIP_CHART_SELECTION_LABELS:
+            self.evidence_action_value.addItem(selection, selection)
+        evidence_action_row.addWidget(self.evidence_action_value, 2)
+        self.evidence_reference_value = QtWidgets.QLineEdit()
+        self.evidence_reference_value.setPlaceholderText(
+            "Evidence reference/path (for manual checks)"
+        )
+        evidence_action_row.addWidget(self.evidence_reference_value, 2)
+        evidence_layout.addLayout(evidence_action_row)
+
+        evidence_notes_row = QtWidgets.QHBoxLayout()
+        self.evidence_result_value = QtWidgets.QLineEdit()
+        self.evidence_result_value.setPlaceholderText("Principal result / observation")
+        evidence_notes_row.addWidget(self.evidence_result_value, 2)
+        self.evidence_departure_value = QtWidgets.QLineEdit()
+        self.evidence_departure_value.setPlaceholderText(
+            "Departure from procedure or remaining checks"
+        )
+        evidence_notes_row.addWidget(self.evidence_departure_value, 2)
+        self.record_evidence_button = QtWidgets.QPushButton("Record observation")
+        evidence_notes_row.addWidget(self.record_evidence_button)
+        evidence_layout.addLayout(evidence_notes_row)
+        left_layout.addWidget(evidence_group)
+
         readouts = QtWidgets.QVBoxLayout()
         self.temperature_value = QtWidgets.QLabel("Temperature: -- °C")
         self.time_value = QtWidgets.QLabel("Time: -- s")
@@ -772,7 +1263,7 @@ class CalibrationWindow(QtWidgets.QMainWindow):
             "uP: -- PWM    uI: -- PWM    requested/applied: --/-- PWM"
         )
         self.live_control_value = QtWidgets.QLabel(
-            "State: --    Mode: --    Step: --    Setpoint: -- °C    "
+            "State: --    Mode: --    Segment: --    Setpoint: -- °C    "
             "Tref: -- °C    Feedforward: -- PWM    Raw/applied: --/-- PWM"
         )
         for readout in (
@@ -823,9 +1314,12 @@ class CalibrationWindow(QtWidgets.QMainWindow):
         self.stop_button.clicked.connect(self.stop_output)
         self.pause_collection_button.toggled.connect(self.on_collection_paused)
         self.reset_cutoff_button.clicked.connect(self.reset_temperature_cutoff)
+        self.record_evidence_button.clicked.connect(self.record_manual_evidence)
         self.sine_button.toggled.connect(self.on_sinusoid_toggled)
-        self.sine_center_value.valueChanged.connect(self.on_sinusoid_parameters_changed)
-        self.sine_amplitude_value.valueChanged.connect(self.on_sinusoid_parameters_changed)
+        self.sine_center_value.valueChanged.connect(self.on_sinusoid_center_changed)
+        self.sine_amplitude_value.valueChanged.connect(
+            self.on_sinusoid_amplitude_changed
+        )
         self.sine_period_value.valueChanged.connect(self.on_sinusoid_parameters_changed)
 
         self.initialize_controller()
@@ -850,35 +1344,82 @@ class CalibrationWindow(QtWidgets.QMainWindow):
 
     def set_controls_enabled(self, enabled: bool):
         controls_available = enabled and not self.temperature_cutoff_tripped
+        mode = self.control_mode_value.currentData()
+        diagnostic_mode = mode in {"diag_sine", "diag_heat"}
         manual_enabled = (
-            controls_available and self.control_mode_value.currentData() == "manual"
+            controls_available and mode == "manual"
         )
-        feedback_enabled = controls_available and self.control_mode_value.currentData() in {"p", "pi"}
+        feedback_enabled = controls_available and mode in {"p", "pi"}
         self.heat_button.setEnabled(manual_enabled)
         self.cool_button.setEnabled(manual_enabled)
         self.pwm_slider.setEnabled(manual_enabled)
         self.control_mode_value.setEnabled(controls_available)
         self.setpoint_value.setEnabled(
             controls_available and not self.sine_button.isChecked()
+            and not diagnostic_mode
         )
         self.kp_value.setEnabled(feedback_enabled)
         pi_enabled = feedback_enabled and self.control_mode_value.currentData() == "pi"
         self.ki_value.setEnabled(pi_enabled)
         self.zero_integral_button.setEnabled(pi_enabled)
         self.sine_button.setEnabled(
-            controls_available and self.control_mode_value.currentData() != "manual"
+            controls_available and mode != "manual"
         )
-        self.sine_center_value.setEnabled(controls_available)
+        self.sine_center_value.setEnabled(
+            controls_available and mode != "diag_sine"
+        )
         self.sine_amplitude_value.setEnabled(controls_available)
         self.sine_period_value.setEnabled(controls_available)
         self.stop_button.setEnabled(enabled)
         temperature_is_safe = (
             self.latest_temperature_c is not None
-            and MIN_SAFE_TEMPERATURE_C <= self.latest_temperature_c <= MAX_SAFE_TEMPERATURE_C
+            and tec_temperature_is_within_cutoff(self.latest_temperature_c)
         )
         self.reset_cutoff_button.setEnabled(
             enabled and self.temperature_cutoff_tripped and temperature_is_safe
         )
+
+    def configure_sinusoid_inputs(self, mode: str):
+        heating_sine = mode == "diag_heat"
+        raw_sine = mode == "diag_sine"
+        center_signals_were_blocked = self.sine_center_value.blockSignals(True)
+        amplitude_signals_were_blocked = self.sine_amplitude_value.blockSignals(True)
+        if heating_sine:
+            self.sine_center_label.setText("u_a")
+            self.sine_center_value.setRange(0.0, float(MAX_PWM))
+            self.sine_center_value.setDecimals(0)
+            self.sine_center_value.setSuffix(" PWM")
+            self.sine_center_value.setValue(self.sine_heat_offset_pwm)
+        else:
+            self.sine_center_label.setText("Ta")
+            self.sine_center_value.setRange(
+                MIN_COMMAND_TEMPERATURE_C, MAX_SAFE_TEMPERATURE_C
+            )
+            self.sine_center_value.setDecimals(1)
+            self.sine_center_value.setSuffix(" °C")
+            self.sine_center_value.setValue(self.sine_center_temperature_c)
+        if raw_sine:
+            self.sine_amplitude_label.setText("u_b")
+            self.sine_amplitude_value.setRange(0.0, float(MAX_PWM))
+            self.sine_amplitude_value.setDecimals(0)
+            self.sine_amplitude_value.setSuffix(" PWM")
+            self.sine_amplitude_value.setValue(self.sine_amplitude_pwm)
+        elif heating_sine:
+            self.sine_amplitude_label.setText("u_b")
+            self.sine_amplitude_value.setRange(0.0, float(MAX_PWM))
+            self.sine_amplitude_value.setDecimals(0)
+            self.sine_amplitude_value.setSuffix(" PWM")
+            self.sine_amplitude_value.setValue(self.sine_heat_amplitude_pwm)
+        else:
+            self.sine_amplitude_label.setText("Tb")
+            self.sine_amplitude_value.setRange(0.0, 25.0)
+            self.sine_amplitude_value.setDecimals(1)
+            self.sine_amplitude_value.setSuffix(" °C")
+            self.sine_amplitude_value.setValue(
+                self.sine_amplitude_temperature_c
+            )
+        self.sine_center_value.blockSignals(center_signals_were_blocked)
+        self.sine_amplitude_value.blockSignals(amplitude_signals_were_blocked)
 
     def current_direction(self) -> str:
         return "HEAT" if self.heat_button.isChecked() else "COOL"
@@ -911,13 +1452,27 @@ class CalibrationWindow(QtWidgets.QMainWindow):
     def on_control_mode_changed(self, index: int):
         self.command_timer.stop()
         mode = self.control_mode_value.currentData()
+        self.configure_sinusoid_inputs(mode)
         if mode == "manual" and self.sine_button.isChecked():
             self.sine_button.setChecked(False)
         self.set_controls_enabled(self.serial_ready)
         if self.serial_ready and self.serial_worker.isRunning():
             self.serial_worker.send_mode(mode)
+            if self.sine_button.isChecked():
+                self.on_sinusoid_toggled(True)
         if mode == "manual":
             self.send_current_command()
+        elif mode == "diag_sine":
+            self.sine_center_value.setToolTip(
+                "Unused in room-centered diagnostic mode; the measured ambient "
+                "temperature is the waveform center."
+            )
+        elif mode == "diag_heat":
+            self.sine_center_value.setToolTip(
+                "Positive-only PWM offset u_a, in PWM counts."
+            )
+        else:
+            self.sine_center_value.setToolTip("Temperature waveform center Ta.")
 
     @QtCore.Slot(float)
     def on_setpoint_changed(self, value: float):
@@ -956,18 +1511,73 @@ class CalibrationWindow(QtWidgets.QMainWindow):
         if not self.serial_ready or not self.serial_worker.isRunning():
             return
         if enabled:
-            if self.control_mode_value.currentData() == "manual":
+            mode = self.control_mode_value.currentData()
+            if mode == "manual":
                 self.status_label.setText(
-                    "Select open-loop, P, or PI control before starting the sinusoid."
+                    "Select a diagnostic, open-loop, P, or PI mode before starting the waveform."
                 )
                 self.sine_button.setChecked(False)
                 return
             low = self.sine_center_value.value() - self.sine_amplitude_value.value()
             high = self.sine_center_value.value() + self.sine_amplitude_value.value()
-            if low < MIN_SAFE_TEMPERATURE_C or high > MAX_SAFE_TEMPERATURE_C:
+            amplitude_c = self.sine_amplitude_value.value()
+            if mode == "diag_sine":
+                if self.latest_ambient_c is None:
+                    self.status_label.setText(
+                        "Wait for a valid DATA record before starting a raw diagnostic."
+                    )
+                    self.sine_button.setChecked(False)
+                    return
+                center_c = self.latest_ambient_c
+                amplitude_pwm = self.sine_amplitude_value.value()
+                amplitude_c = amplitude_pwm * CHI_HEAT_C_PER_PWM
+                if not 0.0 < amplitude_pwm <= MAX_PWM:
+                    self.status_label.setText(
+                        "Raw sine rejected: u_b must be between 1 and 255 PWM."
+                    )
+                    self.sine_button.setChecked(False)
+                    return
+                self.serial_worker.send_diagnostic_sinusoid(
+                    center_c, amplitude_c, self.sine_period_value.value()
+                )
+                return
+            if mode == "diag_heat":
+                if self.latest_ambient_c is None:
+                    self.status_label.setText(
+                        "Wait for a valid DATA record before starting a raw diagnostic."
+                    )
+                    self.sine_button.setChecked(False)
+                    return
+                u_a_pwm = self.sine_center_value.value()
+                u_b_pwm = self.sine_amplitude_value.value()
+                center_c = (
+                    self.latest_ambient_c
+                    + u_a_pwm * CHI_HEAT_C_PER_PWM
+                )
+                amplitude_c = u_b_pwm * CHI_HEAT_C_PER_PWM
+                if (
+                    not u_a_pwm > u_b_pwm > 0.0
+                    or u_a_pwm + u_b_pwm > MAX_PWM
+                    or center_c - amplitude_c < MIN_COMMAND_TEMPERATURE_C
+                    or center_c + amplitude_c > MAX_SAFE_TEMPERATURE_C
+                ):
+                    self.status_label.setText(
+                        "S18.4 positive-only PWM rejected: require 0 < ub < ua, "
+                        "ua+ub <= 255, and the implied heating waveform within "
+                        "safety limits."
+                    )
+                    self.sine_button.setChecked(False)
+                    return
+                self.serial_worker.send_diagnostic_sinusoid(
+                    center_c,
+                    amplitude_c,
+                    self.sine_period_value.value(),
+                )
+                return
+            if low < MIN_COMMAND_TEMPERATURE_C or high > MAX_SAFE_TEMPERATURE_C:
                 self.status_label.setText(
                     "Sinusoid rejected: setpoint range must remain within "
-                    f"{MIN_SAFE_TEMPERATURE_C:g}–{MAX_SAFE_TEMPERATURE_C:g} °C."
+                    f"{MIN_COMMAND_TEMPERATURE_C:g}–{MAX_SAFE_TEMPERATURE_C:g} °C."
                 )
                 self.sine_button.setChecked(False)
                 return
@@ -978,7 +1588,26 @@ class CalibrationWindow(QtWidgets.QMainWindow):
             )
             return
         self.serial_worker.send_line("SINE OFF")
-        self.serial_worker.send_setpoint(self.setpoint_value.value())
+        if self.control_mode_value.currentData() not in {"diag_sine", "diag_heat"}:
+            self.serial_worker.send_setpoint(self.setpoint_value.value())
+
+    @QtCore.Slot(float)
+    def on_sinusoid_amplitude_changed(self, value: float):
+        if self.control_mode_value.currentData() == "diag_sine":
+            self.sine_amplitude_pwm = value
+        elif self.control_mode_value.currentData() == "diag_heat":
+            self.sine_heat_amplitude_pwm = value
+        else:
+            self.sine_amplitude_temperature_c = value
+        self.on_sinusoid_parameters_changed()
+
+    @QtCore.Slot(float)
+    def on_sinusoid_center_changed(self, value: float):
+        if self.control_mode_value.currentData() == "diag_heat":
+            self.sine_heat_offset_pwm = value
+        else:
+            self.sine_center_temperature_c = value
+        self.on_sinusoid_parameters_changed()
 
     def on_sinusoid_parameters_changed(self, *_):
         if self.sine_button.isChecked():
@@ -1004,7 +1633,7 @@ class CalibrationWindow(QtWidgets.QMainWindow):
     def reset_temperature_cutoff(self):
         if not self.temperature_cutoff_tripped or self.latest_temperature_c is None:
             return
-        if not MIN_SAFE_TEMPERATURE_C <= self.latest_temperature_c <= MAX_SAFE_TEMPERATURE_C:
+        if not tec_temperature_is_within_cutoff(self.latest_temperature_c):
             return
 
         self.temperature_cutoff_tripped = False
@@ -1059,13 +1688,13 @@ class CalibrationWindow(QtWidgets.QMainWindow):
         previous_measurement_time_s = self.latest_measurement_time_s
         self.last_valid_record_at = time.monotonic()
         self.latest_temperature_c = measurement["temperature_C"]
+        self.latest_ambient_c = measurement["ambient_C"]
         self.latest_measurement_time_s = measurement["time_s"]
         self.update_error_readout(measurement["setpoint_C"])
         temperature_c = measurement["temperature_C"]
         if (
             measurement["safety"] == 0
-            or temperature_c < MIN_SAFE_TEMPERATURE_C
-            or temperature_c > MAX_SAFE_TEMPERATURE_C
+            or not tec_temperature_is_within_cutoff(temperature_c)
         ):
             self.trip_temperature_cutoff()
         else:
@@ -1076,19 +1705,15 @@ class CalibrationWindow(QtWidgets.QMainWindow):
             self.control_mode_value.blockSignals(True)
             self.control_mode_value.setCurrentIndex(mode_index)
             self.control_mode_value.blockSignals(False)
+            self.configure_sinusoid_inputs(device_mode)
             self.set_controls_enabled(self.serial_ready)
 
-        schedule_step_changed = (
-            self.last_recorded_schedule_step != measurement["schedule_step"]
+        run_segment_changed = (
+            self.last_recorded_run_segment != measurement["run_segment"]
         )
-        fixed_setpoint_changed = (
-            measurement["schedule_step"] == -1
-            and self.last_recorded_setpoint_c != measurement["setpoint_C"]
-        )
-        if schedule_step_changed or fixed_setpoint_changed:
+        if run_segment_changed:
             self.step_initial_temperature_c = temperature_c
-            self.last_recorded_schedule_step = measurement["schedule_step"]
-            self.last_recorded_setpoint_c = measurement["setpoint_C"]
+            self.last_recorded_run_segment = measurement["run_segment"]
         if self.run_initial_temperature_c is None:
             self.run_initial_temperature_c = temperature_c
         measurement.update(
@@ -1100,8 +1725,6 @@ class CalibrationWindow(QtWidgets.QMainWindow):
                 if previous_measurement_time_s is None
                 else max(0.0, measurement["time_s"] - previous_measurement_time_s)
             ),
-            kp_pwm_per_C=self.kp_value.value(),
-            ki_pwm_per_C_s=self.ki_value.value(),
             pwm_limit=MAX_PWM,
             anti_windup="conditional integration after cooling compensation",
             error_C=measurement["setpoint_C"] - temperature_c,
@@ -1133,7 +1756,7 @@ class CalibrationWindow(QtWidgets.QMainWindow):
         )
         self.live_control_value.setText(
             f"State: {measurement['operating_state']}    "
-            f"Mode: {device_mode.upper()}    Step: {measurement['schedule_step']}    "
+            f"Mode: {device_mode.upper()}    Segment: {measurement['run_segment']}    "
             f"Setpoint: {measurement['setpoint_C']:.2f} °C    "
             f"Tref: {measurement['ambient_C']:.2f} °C    "
             f"Raw/applied: {measurement['raw_command_pwm']:.2f}/"
@@ -1150,12 +1773,113 @@ class CalibrationWindow(QtWidgets.QMainWindow):
             self.status_label.setText(
                 f"Receiving valid DATA records; saved to {self.csv_path.name}"
             )
+            segment_records = self.evidence_segments.setdefault(
+                measurement["run_segment"], []
+            )
+            segment_records.append(measurement.copy())
+            self.refresh_s18_evidence(
+                force=(
+                    len(segment_records) == 1
+                    or time.monotonic() - self.last_evidence_update_at >= 5.0
+                )
+            )
+        rod_base_c = measurement["rod1_C"]
+        if (
+            math.isfinite(rod_base_c)
+            and rod_base_c >= S18_MAX_ROD_BASE_TEMPERATURE_C
+        ):
+            self.status_label.setStyleSheet(
+                f"color: {HEAT_COLOR}; font-weight: 600"
+            )
+            self.status_label.setText(
+                f"WARNING: rod-base T1 is {rod_base_c:.2f} °C; S18 operating "
+                f"ceiling is {S18_MAX_ROD_BASE_TEMPERATURE_C:g} °C. "
+                f"Reduce output or press {self.stop_button.text()} to stop. "
+                f"{self.status_label.text()}"
+            )
+        else:
+            self.status_label.setStyleSheet("")
 
     def write_csv_row(self, measurement: dict):
         self.csv_file = append_raw_record(
             self.csv_path,
             self.csv_file,
             measurement["raw_record"],
+        )
+
+    def refresh_s18_evidence(self, force: bool = False):
+        if not force or not self.evidence_segments:
+            return
+        grouped: dict[str, list[dict]] = {}
+        segment_ids: dict[str, set[int]] = {}
+        for segment, records in self.evidence_segments.items():
+            if not records:
+                continue
+            for action_id in s18_actions_for_record(records[-1]):
+                grouped.setdefault(action_id, []).extend(records)
+                segment_ids.setdefault(action_id, set()).add(segment)
+
+        relative_csv_path = self.csv_path.relative_to(S18_TABLE_PATH.parent)
+        csv_link = f"[{self.csv_path.name}]({relative_csv_path.as_posix()})"
+        try:
+            for action_id, action_records in grouped.items():
+                segments = ", ".join(
+                    str(number) for number in sorted(segment_ids[action_id])
+                )
+                update_s18_evidence_table(
+                    S18_TABLE_PATH,
+                    action_id,
+                    f"{csv_link}; run segment(s) {segments}",
+                    s18_segment_summary(action_records, action_id),
+                    "Automatic run summary only; settling, fits, and procedural "
+                    "observations must be checked by the operator.",
+                    preserve_departure=True,
+                )
+        except (OSError, ValueError) as exc:
+            logging.getLogger(__name__).exception(
+                "Could not automatically refresh S18 evidence"
+            )
+            self.status_label.setText(f"S18 evidence update failed: {exc}")
+            return
+        self.last_evidence_update_at = time.monotonic()
+        self.status_label.setText(
+            f"Saved records and refreshed S18 evidence in {S18_TABLE_PATH.name}"
+        )
+
+    @QtCore.Slot()
+    def record_manual_evidence(self):
+        action_id = self.evidence_action_value.currentData()
+        evidence = self.evidence_reference_value.text().strip()
+        result = self.evidence_result_value.text().strip()
+        departure = self.evidence_departure_value.text().strip()
+        if not action_id:
+            self.status_label.setText("Select an S18 action before recording evidence.")
+            return
+        if action_id in STRIP_CHART_SELECTION_LABELS:
+            self.status_label.setText(
+                f"{action_id} is a strip-chart category, not an S18 evidence action."
+            )
+            return
+        if not evidence or not result or not departure:
+            self.status_label.setText(
+                "Enter an evidence reference, principal result, and procedure "
+                "departure/remaining check."
+            )
+            return
+        try:
+            update_s18_evidence_table(
+                S18_TABLE_PATH,
+                action_id,
+                evidence,
+                result,
+                departure,
+            )
+        except (OSError, ValueError) as exc:
+            logging.getLogger(__name__).exception("Could not update S18 evidence table")
+            self.status_label.setText(f"S18 evidence update failed: {exc}")
+            return
+        self.status_label.setText(
+            f"Recorded operator evidence for {action_id} in {S18_TABLE_PATH.name}"
         )
 
     @QtCore.Slot()
@@ -1191,11 +1915,17 @@ class CalibrationWindow(QtWidgets.QMainWindow):
         self.serial_worker.stop()
         if self.csv_file is not None:
             self.csv_file.close()
+        try:
+            self.refresh_s18_evidence(force=True)
+        except (OSError, ValueError) as exc:
+            logging.getLogger(__name__).exception("Could not finalize S18 evidence table")
+            self.status_label.setText(f"S18 evidence update failed: {exc}")
         create_strip_chart(
             self.run_records,
             self.strip_chart_trial_number,
             STRIP_CHART_DIR,
             self.run_label_value.text().strip(),
+            self.evidence_action_value.currentData() or "",
         )
         super().closeEvent(event)
 
